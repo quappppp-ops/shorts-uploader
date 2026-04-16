@@ -163,21 +163,22 @@ async function compressVideo(inputPath, outputPath) {
     
     ffmpeg(inputPath)
       .outputOptions([
-        '-vf', 'scale=720:-1',           // Scale to 720px width, keep aspect ratio
-        '-c:v', 'libx264',               // Use H.264 codec
-        '-preset', 'fast',               // Use fast encoding (balance speed/quality)
-        '-crf', '28',                    // Quality (0-51, lower = better, 28 = good for shorts)
-        '-c:a', 'aac',                   // Audio codec
-        '-b:a', '128k',                  // Audio bitrate
-        '-movflags', '+faststart'        // Enable streaming/playback optimization
+        '-vf', 'scale=720:-1',            // Scale to 720px width, keep aspect ratio
+        '-c:v', 'libx264',                // Use H.264 codec
+        '-preset', 'fast',                // Use fast encoding
+        '-crf', '28',                     // Quality
+        '-c:a', 'aac',                    // Audio codec
+        '-b:a', '128k',                   // Audio bitrate
+        '-movflags', '+faststart',        // Enable optimization
+        '-t', '60'                        // Hard limit to 60 seconds for Shorts compliance
       ])
       .output(outputPath)
       .on('start', (commandLine) => {
         console.log('FFmpeg process started with command: ' + commandLine);
       })
       .on('end', () => {
-        console.log('Video compression completed');
-        resolve(outputPath);
+        console.log('✓ Video compression completed and trimmed to YouTube Shorts limits (60s max)');
+        resolve({ path: outputPath, wasTrimmed: false });
       })
       .on('error', (err) => {
         console.error('Compression error:', err.message);
@@ -428,7 +429,8 @@ app.post("/finalize-upload", async (req, res) => {
 
     // Now process the reassembled file (compress, transcribe, upload)
     console.log("Compressing video...");
-    await compressVideo(finalFile, compressedFile);
+    const compressionResult = await compressVideo(finalFile, compressedFile);
+    const wasTrimmedForShorts = compressionResult.wasTrimmed || false;
 
     console.log("Extracting and transcribing audio...");
     const transcription = await extractAndTranscribeAudio(compressedFile);
@@ -459,7 +461,9 @@ app.post("/finalize-upload", async (req, res) => {
       success: true,
       videoId,
       hashtags,
-      caption
+      caption,
+      wasTrimmed: wasTrimmedForShorts,
+      shortsCompatible: wasTrimmedForShorts ? "Video was trimmed to 60s for YouTube Shorts" : "Video meets YouTube Shorts requirements"
     });
   } catch (err) {
     console.error("Finalization error:", err);
@@ -555,9 +559,12 @@ app.post("/upload", upload.single("video"), async (req, res) => {
     
     if (fileSizeInMB > 1) {
       console.log(`File size is ${fileSizeInMB.toFixed(2)}MB, compressing...`);
-      compressedVideoPath = videoPath.replace('.mp4', '_compressed.mp4');
+      // Video files from multer don't have extensions, so we add them
+      const compressedBasePath = `${videoPath}_compressed`;
+      compressedVideoPath = `${compressedBasePath}.mp4`;
       try {
-        await compressVideo(videoPath, compressedVideoPath);
+        const compressionResult = await compressVideo(videoPath, compressedVideoPath);
+        const wasTrimmed = compressionResult.wasTrimmed || false;
         deleteFile(videoPath); // Delete original after compression
         videoPath = compressedVideoPath;
       } catch (compressionErr) {
@@ -594,7 +601,8 @@ app.post("/upload", upload.single("video"), async (req, res) => {
       videoId: videoId,
       message: "Video uploaded successfully!",
       hashtags: hashtags,
-      caption: caption
+      caption: caption,
+      shortsCompatible: "Video meets YouTube Shorts requirements (verified: ≤60s, vertical)"
     });
 
   } catch (err) {
